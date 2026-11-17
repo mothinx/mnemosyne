@@ -1,0 +1,29 @@
+[tools]
+go = "1.25"
+
+[tasks.build]
+description = "Build bin/mnemo"
+run = "go build -o bin/mnemo ./cmd/mnemo"
+
+[tasks.test]
+description = "Run the unit tests"
+run = "go test ./..."
+
+[tasks.install]
+description = "Install mnemo in ~/.local/bin"
+run = "go build -o ~/.local/bin/mnemo ./cmd/mnemo"
+
+[tasks.install-skill]
+description = "Make the mnemo skill available to Claude Code"
+run = "mkdir -p ~/.claude/skills && ln -sfn \"$PWD/skills/mnemo\" ~/.claude/skills/mnemo"
+
+[tasks.install-timer]
+description = "Install and start the hourly ingestion timer"
+depends = ["install"]
+run = """
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/mnemo-ingest.service deploy/systemd/mnemo-ingest.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now mnemo-ingest.timer
+systemctl --user list-timers mnemo-ingest.timer
+"""

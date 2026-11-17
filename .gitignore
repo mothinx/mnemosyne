@@ -1,0 +1,4 @@
+/bin/
+.env
+config.toml
+!config.example.toml

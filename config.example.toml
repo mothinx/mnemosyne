@@ -1,0 +1,26 @@
+# Copy to ~/.config/mnemosyne/config.toml (chmod 600).
+
+[database]
+# MNEMO_DATABASE_URL overrides this value.
+url = "postgres://mnemo:changeme@192.168.1.30:5432/mnemosyne"
+
+[summarizer]
+command = "claude"          # Claude Code CLI, run headless
+model = "haiku"
+max_input_chars = 60000     # longer documents are cut in the middle
+timeout = "3m"
+
+[[sources.obsidian]]
+name = "thot"
+path = "~/thot"
+exclude = ["Templates"]     # vault-relative directories
+
+[[sources.git]]
+path = "~/code/mnemosyne"
+# name = "mnemosyne"        # defaults to the directory name
+# author = "mothinx"        # only commits by this author
+# since = "2026-01-01"      # only commits after this date
+
+[[sources.claude_code]]
+path = "~/.claude/projects"
+min_idle = "30m"            # skip sessions modified more recently

@@ -1,0 +1,21 @@
+# Homelab stack: copy this directory to ~/stacks/mnemosyne/ on the server.
+# ParadeDB is Postgres 17 with the pg_search extension (BM25).
+services:
+  mnemosyne:
+    image: paradedb/paradedb:0.26.7-pg17
+    container_name: mnemosyne
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      TZ: ${TZ}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - /srv/data/mnemosyne:/var/lib/postgresql:z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 30s
+      timeout: 5s
+      retries: 5

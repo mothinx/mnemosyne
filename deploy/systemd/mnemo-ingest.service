@@ -1,0 +1,13 @@
+[Unit]
+Description=Mnemosyne ingestion
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Optional: MNEMO_DATABASE_URL=... to keep the password out of config.toml.
+EnvironmentFile=-%h/.config/mnemosyne/env
+# claude and git must be on the PATH.
+Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+# --limit bounds the cost of one run; the rest is picked up by the next.
+ExecStart=%h/.local/bin/mnemo ingest --limit 200
+Nice=10
