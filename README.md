@@ -57,13 +57,16 @@ To add one, see [Writing a source plugin](#writing-a-source-plugin).
 
 Mnemosyne needs a Postgres database with the ParadeDB `pg_search` extension,
 reachable from wherever the pipeline runs and from wherever people search.
-`deploy/homelab/` has an example Compose stack. It stores data in
-`/srv/data/mnemosyne` and publishes port 5432:
+The supported hosting is self-hosted on a homelab: `deploy/homelab/` is a
+Compose stack running ParadeDB. It stores data in `/srv/data/mnemosyne` and
+publishes port 5432. On the server:
 
 ```sh
-cp deploy/homelab/.env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD
+mkdir -p ~/stacks/mnemosyne && cd ~/stacks/mnemosyne
+# copy compose.yaml and .env.example from deploy/homelab/ here
+cp .env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD
 sudo mkdir -p /srv/data/mnemosyne
-docker compose -f deploy/homelab/compose.yaml --env-file .env up -d
+docker compose config -q && docker compose up -d
 ```
 
 ### 2. Pipeline
