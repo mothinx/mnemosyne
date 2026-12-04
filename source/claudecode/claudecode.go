@@ -1,15 +1,50 @@
-package source
+// Package claudecode is the source plugin for Claude Code session transcripts.
+package claudecode
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mothinx/mnemosyne/source"
 )
+
+func init() {
+	source.Register(source.Plugin{
+		Type:        "claude-code",
+		Description: "Claude Code session transcripts, one document per session",
+		Example: `path = "~/.claude/projects"  # projects directory (required)
+min_idle = "30m"             # skip sessions modified more recently (default 30m)`,
+		Guidance: "A work session with an AI assistant: say what problem was tackled, what was decided and how it ended.",
+		New:      New,
+	})
+}
+
+type options struct {
+	Path    string          `toml:"path"`
+	MinIdle source.Duration `toml:"min_idle"`
+}
+
+// New builds a sessions source from its configured options.
+func New(decode source.Decode) (source.Source, error) {
+	var o options
+	if err := decode(&o); err != nil {
+		return nil, err
+	}
+	if o.Path = source.ExpandHome(o.Path); o.Path == "" {
+		return nil, errors.New("claude-code: path is required")
+	}
+	if o.MinIdle.Duration == 0 {
+		o.MinIdle.Duration = 30 * time.Minute
+	}
+	return &ClaudeCode{Path: o.Path, MinIdle: o.MinIdle.Duration}, nil
+}
 
 // ClaudeCode reads Claude Code session transcripts
 // (<Path>/<project>/<session>.jsonl), one document per session.
@@ -23,10 +58,7 @@ type ClaudeCode struct {
 	Now func() time.Time
 }
 
-func (c *ClaudeCode) Kind() string       { return "claude-code" }
-func (c *ClaudeCode) Collection() string { return "sessions" }
-
-func (c *ClaudeCode) Items(ctx context.Context) ([]Item, error) {
+func (c *ClaudeCode) Items(ctx context.Context) ([]source.Item, error) {
 	now := time.Now
 	if c.Now != nil {
 		now = c.Now
@@ -36,7 +68,7 @@ func (c *ClaudeCode) Items(ctx context.Context) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	var items []Item
+	var items []source.Item
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -48,17 +80,14 @@ func (c *ClaudeCode) Items(ctx context.Context) ([]Item, error) {
 		if now().Sub(info.ModTime()) < c.MinIdle {
 			continue
 		}
-		items = append(items, Item{
+		items = append(items, source.Item{
 			ExternalID: strings.TrimSuffix(filepath.Base(f), ".jsonl"),
 			Hash:       fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano()),
-			Load:       func() (Document, error) { return loadSession(f) },
+			Load:       func() (source.Document, error) { return loadSession(f) },
 		})
 	}
 	return items, nil
 }
-
-// ErrEmpty is returned by Load when a document holds nothing worth keeping.
-var ErrEmpty = fmt.Errorf("empty document")
 
 type sessionLine struct {
 	Type        string    `json:"type"`
@@ -83,16 +112,16 @@ type contentBlock struct {
 // loadSession renders a transcript as readable text: what the user asked,
 // what the assistant answered and which tools it called. Tool results and
 // thinking are dropped: they are bulky and mostly restate the rest.
-func loadSession(path string) (Document, error) {
+func loadSession(path string) (source.Document, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return Document{}, err
+		return source.Document{}, err
 	}
 	defer f.Close()
 
 	var (
 		b        strings.Builder
-		doc      = Document{Metadata: map[string]string{}}
+		doc      = source.Document{Metadata: map[string]string{}}
 		userText bool
 	)
 	r := bufio.NewReaderSize(f, 1<<20)
@@ -109,14 +138,14 @@ func loadSession(path string) (Document, error) {
 		}
 	}
 	if !userText {
-		return Document{}, ErrEmpty
+		return source.Document{}, source.ErrEmpty
 	}
 	doc.Raw = b.String()
 	doc.URI = "file://" + path
 	return doc, nil
 }
 
-func renderLine(b *strings.Builder, doc *Document, userText *bool, l sessionLine) {
+func renderLine(b *strings.Builder, doc *source.Document, userText *bool, l sessionLine) {
 	if l.Type == "ai-title" && l.AITitle != "" {
 		doc.Hint = l.AITitle
 		return

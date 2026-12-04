@@ -53,3 +53,11 @@ func TestPromptWrapsDocument(t *testing.T) {
 		t.Fatalf("unexpected prompt: %q", got)
 	}
 }
+
+func TestPromptIncludesGuidance(t *testing.T) {
+	got := prompt(Input{Kind: "git", Guidance: "say why", Text: "body"}, 100)
+	want := "Source type: git\nInstructions: say why\n<document>\nbody\n</document>\n"
+	if got != want {
+		t.Fatalf("unexpected prompt: %q", got)
+	}
+}

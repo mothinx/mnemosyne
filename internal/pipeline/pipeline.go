@@ -9,9 +9,9 @@ import (
 	"io"
 
 	"github.com/mothinx/mnemosyne/internal/redact"
-	"github.com/mothinx/mnemosyne/internal/source"
 	"github.com/mothinx/mnemosyne/internal/store"
 	"github.com/mothinx/mnemosyne/internal/summarize"
+	"github.com/mothinx/mnemosyne/source"
 )
 
 // Store is the part of the knowledge base the pipeline writes to.
@@ -39,7 +39,7 @@ type Stats struct {
 
 // Run ingests every source. A failing document or source does not stop the
 // others; the returned error reports that something failed.
-func (p *Pipeline) Run(ctx context.Context, sources []source.Source) (Stats, error) {
+func (p *Pipeline) Run(ctx context.Context, sources []source.Instance) (Stats, error) {
 	var st Stats
 	for _, src := range sources {
 		if err := p.runSource(ctx, src, &st); err != nil {
@@ -47,7 +47,7 @@ func (p *Pipeline) Run(ctx context.Context, sources []source.Source) (Stats, err
 				return st, ctx.Err()
 			}
 			st.Failed++
-			fmt.Fprintf(p.Log, "FAIL %s/%s: %v\n", src.Kind(), src.Collection(), err)
+			fmt.Fprintf(p.Log, "FAIL %s/%s: %v\n", src.Type, src.Name, err)
 		}
 	}
 	if st.Failed > 0 {
@@ -56,12 +56,12 @@ func (p *Pipeline) Run(ctx context.Context, sources []source.Source) (Stats, err
 	return st, nil
 }
 
-func (p *Pipeline) runSource(ctx context.Context, src source.Source, st *Stats) error {
-	items, err := src.Items(ctx)
+func (p *Pipeline) runSource(ctx context.Context, src source.Instance, st *Stats) error {
+	items, err := src.Source.Items(ctx)
 	if err != nil {
 		return err
 	}
-	known, err := p.Store.Hashes(ctx, src.Kind(), src.Collection())
+	known, err := p.Store.Hashes(ctx, src.Type, src.Name)
 	if err != nil {
 		return err
 	}
@@ -73,7 +73,7 @@ func (p *Pipeline) runSource(ctx context.Context, src source.Source, st *Stats) 
 		if known[it.ExternalID] == it.Hash {
 			continue
 		}
-		label := fmt.Sprintf("%s/%s %s", src.Kind(), src.Collection(), it.ExternalID)
+		label := fmt.Sprintf("%s/%s %s", src.Type, src.Name, it.ExternalID)
 		if p.Limit > 0 && st.Ingested >= p.Limit {
 			st.Remaining++
 			continue
@@ -98,7 +98,7 @@ func (p *Pipeline) runSource(ctx context.Context, src source.Source, st *Stats) 
 	return nil
 }
 
-func (p *Pipeline) ingest(ctx context.Context, src source.Source, it source.Item) (int, error) {
+func (p *Pipeline) ingest(ctx context.Context, src source.Instance, it source.Item) (int, error) {
 	doc, err := it.Load()
 	if err != nil {
 		return 0, err
@@ -107,13 +107,13 @@ func (p *Pipeline) ingest(ctx context.Context, src source.Source, it source.Item
 	// database both only ever see the masked text.
 	raw, n := redact.Text(doc.Raw)
 	hint, _ := redact.Text(doc.Hint)
-	sum, err := p.Summarizer.Summarize(ctx, summarize.Input{Kind: src.Kind(), Hint: hint, Text: raw})
+	sum, err := p.Summarizer.Summarize(ctx, summarize.Input{Kind: src.Type, Guidance: src.Guidance, Hint: hint, Text: raw})
 	if err != nil {
 		return 0, err
 	}
 	d := store.Document{
-		Source:       src.Kind(),
-		Collection:   src.Collection(),
+		Source:       src.Type,
+		Collection:   src.Name,
 		ExternalID:   it.ExternalID,
 		ContentHash:  it.Hash,
 		Title:        sum.Title,

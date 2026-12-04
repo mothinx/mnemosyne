@@ -2,7 +2,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,15 +9,25 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/mothinx/mnemosyne/source"
 )
 
 // EnvDatabaseURL overrides [database].url when set.
 const EnvDatabaseURL = "MNEMO_DATABASE_URL"
 
 type Config struct {
-	Database   Database   `toml:"database"`
-	Summarizer Summarizer `toml:"summarizer"`
-	Sources    Sources    `toml:"sources"`
+	Database   Database
+	Summarizer Summarizer
+	// Sources are built by their plugins from the [[sources]] tables.
+	Sources []source.Instance
+}
+
+// file is the TOML layout of the configuration.
+type file struct {
+	Database   Database      `toml:"database"`
+	Summarizer Summarizer    `toml:"summarizer"`
+	Sources    []sourceEntry `toml:"sources"`
 }
 
 type Database struct {
@@ -26,46 +35,17 @@ type Database struct {
 }
 
 type Summarizer struct {
-	Command       string   `toml:"command"`
-	Model         string   `toml:"model"`
-	MaxInputChars int      `toml:"max_input_chars"`
-	Timeout       Duration `toml:"timeout"`
+	Command       string          `toml:"command"`
+	Model         string          `toml:"model"`
+	MaxInputChars int             `toml:"max_input_chars"`
+	Timeout       source.Duration `toml:"timeout"`
 }
 
-type Sources struct {
-	Obsidian   []Obsidian   `toml:"obsidian"`
-	Git        []Git        `toml:"git"`
-	ClaudeCode []ClaudeCode `toml:"claude_code"`
-}
-
-type Obsidian struct {
-	Name    string   `toml:"name"`
-	Path    string   `toml:"path"`
-	Exclude []string `toml:"exclude"`
-}
-
-type Git struct {
-	Name   string `toml:"name"`
-	Path   string `toml:"path"`
-	Author string `toml:"author"`
-	Since  string `toml:"since"`
-}
-
-type ClaudeCode struct {
-	Path    string   `toml:"path"`
-	MinIdle Duration `toml:"min_idle"`
-}
-
-// Duration is a time.Duration that decodes from a TOML string such as "30m".
-type Duration struct{ time.Duration }
-
-func (d *Duration) UnmarshalText(b []byte) error {
-	v, err := time.ParseDuration(string(b))
-	if err != nil {
-		return err
-	}
-	d.Duration = v
-	return nil
+// sourceEntry is one [[sources]] table before its plugin decodes the options.
+type sourceEntry struct {
+	Type    string         `toml:"type"`
+	Name    string         `toml:"name"`
+	Options toml.Primitive `toml:"options"`
 }
 
 // DefaultPath returns $XDG_CONFIG_HOME/mnemosyne/config.toml.
@@ -77,13 +57,20 @@ func DefaultPath() string {
 	return filepath.Join(dir, "mnemosyne", "config.toml")
 }
 
-// Load reads the file at path, applies defaults and expands "~" in paths.
-func Load(path string) (*Config, error) {
-	var c Config
-	md, err := toml.DecodeFile(path, &c)
+// Load reads the file at path, applies defaults and builds every source
+// with the plugin of its type, looked up in reg.
+func Load(path string, reg *source.Registry) (*Config, error) {
+	var f file
+	md, err := toml.DecodeFile(path, &f)
 	if err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
+	c := Config{Database: f.Database, Summarizer: f.Summarizer}
+	if c.Sources, err = buildSources(md, f.Sources, reg); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	// Checked after the plugins decoded their options, so a misspelt option
+	// is reported too.
 	if u := md.Undecoded(); len(u) > 0 {
 		return nil, fmt.Errorf("config %s: unknown key %q", path, u[0].String())
 	}
@@ -102,41 +89,30 @@ func Load(path string) (*Config, error) {
 	if c.Summarizer.Timeout.Duration == 0 {
 		c.Summarizer.Timeout.Duration = 3 * time.Minute
 	}
-	for i := range c.Sources.Obsidian {
-		o := &c.Sources.Obsidian[i]
-		if o.Path = expand(o.Path); o.Path == "" {
-			return nil, errors.New("config: sources.obsidian entry without path")
-		}
-		if o.Name == "" {
-			o.Name = filepath.Base(o.Path)
-		}
-	}
-	for i := range c.Sources.Git {
-		g := &c.Sources.Git[i]
-		if g.Path = expand(g.Path); g.Path == "" {
-			return nil, errors.New("config: sources.git entry without path")
-		}
-		if g.Name == "" {
-			g.Name = filepath.Base(g.Path)
-		}
-	}
-	for i := range c.Sources.ClaudeCode {
-		cc := &c.Sources.ClaudeCode[i]
-		if cc.Path = expand(cc.Path); cc.Path == "" {
-			return nil, errors.New("config: sources.claude_code entry without path")
-		}
-		if cc.MinIdle.Duration == 0 {
-			cc.MinIdle.Duration = 30 * time.Minute
-		}
-	}
 	return &c, nil
 }
 
-func expand(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[1:])
+func buildSources(md toml.MetaData, entries []sourceEntry, reg *source.Registry) ([]source.Instance, error) {
+	var out []source.Instance
+	seen := map[string]bool{}
+	for i, e := range entries {
+		p, ok := reg.Lookup(e.Type)
+		if !ok {
+			return nil, fmt.Errorf("sources[%d]: unknown type %q (available: %s)", i, e.Type, strings.Join(reg.Types(), ", "))
 		}
+		if e.Name == "" {
+			return nil, fmt.Errorf("sources[%d] (%s): name is required", i, e.Type)
+		}
+		id := e.Type + "/" + e.Name
+		if seen[id] {
+			return nil, fmt.Errorf("sources: %s defined twice", id)
+		}
+		seen[id] = true
+		src, err := p.New(func(v any) error { return md.PrimitiveDecode(e.Options, v) })
+		if err != nil {
+			return nil, fmt.Errorf("sources %s: %w", id, err)
+		}
+		out = append(out, source.Instance{Type: e.Type, Name: e.Name, Guidance: p.Guidance, Source: src})
 	}
-	return p
+	return out, nil
 }

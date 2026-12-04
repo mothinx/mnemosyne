@@ -7,17 +7,21 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/mothinx/mnemosyne/internal/config"
 	"github.com/mothinx/mnemosyne/internal/pipeline"
-	"github.com/mothinx/mnemosyne/internal/source"
 	"github.com/mothinx/mnemosyne/internal/store"
 	"github.com/mothinx/mnemosyne/internal/summarize"
+	"github.com/mothinx/mnemosyne/source"
+	_ "github.com/mothinx/mnemosyne/source/all"
 )
 
 const usage = `mnemo — personal knowledge base
@@ -26,15 +30,16 @@ Usage:
   mnemo [--config FILE] <command> [flags]
 
 Commands:
+  sources                 list the available source types and their options
   migrate                 create or upgrade the database schema
   ingest                  summarise and store what is new in the sources
-      --source KIND       only this kind: obsidian, git, claude-code
+      --source TYPE       only the sources of this type
       --limit N           summarise at most N documents
       --dry-run           list what would be ingested
   search QUERY...         BM25 search over titles, summaries and keywords
       --limit N           number of results (default 10)
-      --source KIND       filter by kind
-      --collection NAME   filter by vault / repository
+      --source TYPE       filter by source type
+      --collection NAME   filter by source name
       --json              machine-readable output
   get ID                  print the raw text of a document
       --json              full record as JSON
@@ -62,12 +67,16 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("missing command")
 	}
 	cmd, rest := global.Arg(0), global.Args()[1:]
-	if cmd == "help" {
+	switch cmd {
+	case "help":
 		fmt.Print(usage)
+		return nil
+	case "sources":
+		listPlugins(os.Stdout, source.Default)
 		return nil
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	cfg, err := config.Load(*cfgPath, source.Default)
 	if err != nil {
 		return err
 	}
@@ -120,44 +129,51 @@ func withStore(ctx context.Context, cfg *config.Config, fn func(*store.Store) er
 	return fn(s)
 }
 
-func sources(cfg *config.Config, kind string) ([]source.Source, error) {
-	var all []source.Source
-	for _, o := range cfg.Sources.Obsidian {
-		all = append(all, &source.Obsidian{Name: o.Name, Path: o.Path, Exclude: o.Exclude})
-	}
-	for _, g := range cfg.Sources.Git {
-		all = append(all, &source.Git{Name: g.Name, Path: g.Path, Author: g.Author, Since: g.Since})
-	}
-	for _, c := range cfg.Sources.ClaudeCode {
-		all = append(all, &source.ClaudeCode{Path: c.Path, MinIdle: c.MinIdle.Duration})
-	}
-	if kind == "" {
-		if len(all) == 0 {
-			return nil, errors.New("no source configured")
+// listPlugins prints every registered source type with its options.
+func listPlugins(w io.Writer, reg *source.Registry) {
+	for _, p := range reg.Plugins() {
+		fmt.Fprintf(w, "%s\n  %s\n", p.Type, p.Description)
+		if p.Example != "" {
+			fmt.Fprintf(w, "\n  [[sources]]\n  type = %q\n  name = \"...\"\n  [sources.options]\n", p.Type)
+			for line := range strings.SplitSeq(p.Example, "\n") {
+				fmt.Fprintf(w, "  %s\n", line)
+			}
 		}
-		return all, nil
+		fmt.Fprintln(w)
 	}
-	var out []source.Source
-	for _, s := range all {
-		if s.Kind() == kind {
+}
+
+// sources returns the configured sources, only those of typ if set.
+func sources(cfg *config.Config, typ string) ([]source.Instance, error) {
+	if len(cfg.Sources) == 0 {
+		return nil, errors.New("no source configured")
+	}
+	if typ == "" {
+		return cfg.Sources, nil
+	}
+	var out []source.Instance
+	types := map[string]bool{}
+	for _, s := range cfg.Sources {
+		types[s.Type] = true
+		if s.Type == typ {
 			out = append(out, s)
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no configured source of kind %q", kind)
+		return nil, fmt.Errorf("no configured source of type %q (configured: %s)", typ, strings.Join(slices.Sorted(maps.Keys(types)), ", "))
 	}
 	return out, nil
 }
 
 func ingest(ctx context.Context, cfg *config.Config, args []string) error {
 	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
-	kind := fs.String("source", "", "only this kind of source")
+	typ := fs.String("source", "", "only the sources of this type")
 	limit := fs.Int("limit", 0, "summarise at most N documents")
 	dry := fs.Bool("dry-run", false, "list what would be ingested")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	srcs, err := sources(cfg, *kind)
+	srcs, err := sources(cfg, *typ)
 	if err != nil {
 		return err
 	}
@@ -184,7 +200,7 @@ func ingest(ctx context.Context, cfg *config.Config, args []string) error {
 func search(ctx context.Context, cfg *config.Config, args []string) error {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	limit := fs.Int("limit", 10, "number of results")
-	kind := fs.String("source", "", "filter by kind")
+	typ := fs.String("source", "", "filter by source type")
 	coll := fs.String("collection", "", "filter by collection")
 	asJSON := fs.Bool("json", false, "JSON output")
 	if err := fs.Parse(args); err != nil {
@@ -195,7 +211,7 @@ func search(ctx context.Context, cfg *config.Config, args []string) error {
 		return errors.New("search: missing query")
 	}
 	return withStore(ctx, cfg, func(s *store.Store) error {
-		hits, err := s.Search(ctx, query, *kind, *coll, *limit)
+		hits, err := s.Search(ctx, query, *typ, *coll, *limit)
 		if err != nil {
 			return err
 		}
